@@ -9,3 +9,10 @@ data/*.sqlite3*
 data/*.db
 frontend/uploads/*
 !frontend/uploads/.gitkeep
+
+.build-venv/
+build/
+dist/
+*.spec
+
+EFUN.exe

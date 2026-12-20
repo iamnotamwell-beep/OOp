@@ -182,37 +182,42 @@ function newsCard(n) {
 function postCard(p) {
   return `<article class="post-card" data-post="${p.id}">
     <button type="button" class="post-image-button" data-view-image="${esc(p.image||'/assets/community-cover.jpg')}" aria-label="View image full size"><img class="post-thumb" src="${esc(p.image||'/assets/community-cover.jpg')}" alt="" onerror="this.src='/assets/community-cover.jpg'"></button>
-    <div class="post-content"><div class="post-meta"><span>${timeAgo(p.created_at)}</span><button class="card-dots" data-post-details="${p.id}" aria-label="Details">•••</button></div>
+    <div class="post-content"><div class="post-meta"><span>${timeAgo(p.created_at)}</span><div class="card-owner-actions"><button class="card-dots" data-post-details="${p.id}" aria-label="Details">•••</button>${p.user_id===me.id?`<button class="card-delete" data-delete-post-card="${p.id}" aria-label="Delete your post">Delete</button>`:''}</div></div>
       <div class="post-author">${profileButton(p.user_id,p.username,p.avatar,'inline-profile-trigger')} <button class="author-name" data-open-user="${p.user_id}">${esc(p.username)}</button> <span>| ${esc(p.category)}</span></div><button class="post-title post-title-button" data-post-details="${p.id}">${esc(p.title)}</button><p class="post-excerpt">${esc(p.body)}</p>
       <div class="post-actions"><button class="action-btn ${p.liked?'liked':''}" data-like-post="${p.id}">♡ <span>${p.likes}</span></button><button class="action-btn" data-comment="${p.id}">☏ <span>${p.comments}</span></button><button class="action-btn" data-share-post="${p.id}">↗ <span>Share</span></button></div>
     </div></article>`;
 }
 function forumCard(f) {
-  return `<article class="discussion-card compact-card"><div class="compact-top"><span>${timeAgo(f.created_at)}</span><span class="category-pill">f/${esc(f.category)}</span></div>
+  return `<article class="discussion-card compact-card"><div class="compact-top"><span>${timeAgo(f.created_at)}</span><div class="card-owner-actions"><span class="category-pill">f/${esc(f.category)}</span>${f.user_id===me.id?`<button class="card-delete" data-delete-forum-card="${f.id}" aria-label="Delete your discussion">Delete</button>`:''}</div></div>
     <div class="compact-body"><div class="compact-user">${profileButton(f.user_id,f.username,f.avatar,'inline-profile-trigger')}<div><button class="author-name" data-open-user="${f.user_id}">${esc(f.username)}</button><div class="compact-sub">Member Discussion</div></div></div><button class="forum-open-area" data-open-forum="${f.id}"><p>${esc(f.body)}</p></button></div>
     <div class="card-stats"><button class="action-btn ${f.liked?'liked':''}" data-like-forum="${f.id}">♡ ${f.likes}</button><button class="action-btn" data-open-forum="${f.id}">☏ ${f.comments||0} replies</button><button class="action-btn" data-share-forum="${f.id}">↗ Share</button></div></article>`;
 }
 function chatMini(c) {
   const direct = c.chat_type === 'direct';
-  const last = c.last_message?.body ? esc(c.last_message.body) : (direct ? 'Private conversation' : `${c.online_count} online · ${c.participants} members`);
-  return `<article class="chat-mini ${direct?'direct-chat-mini':''}" data-chat-card="${c.id}">${avatar(c.cover,c.title,'chat-mini-cover')}<div class="chat-mini-content">${direct?'<span class="direct-chat-label">PRIVATE MESSAGE</span>':`<div class="chat-admin">Admin: ${esc(c.admin)}</div>`}<button class="chat-title-button" data-chat-info="${c.id}">${esc(c.title)}</button><div class="chat-online">${last}</div><div class="chat-mini-actions">${c.joined?`<button class="small-primary" data-open-chat="${c.id}">Open ${direct?'Conversation':'Chat'}</button>`:`<button class="small-outline" data-chat-info="${c.id}">Join Chat</button>`}</div></div></article>`;
+  const last = c.last_message?.body ? esc(c.last_message.body) : (direct ? 'Private conversation' : `${c.participants} members · ${c.online_count} online`);
+  const ownerActions = !direct && c.is_owner ? `<button class="card-delete" data-delete-group-chat="${c.id}" aria-label="Delete your group chat">Delete</button>` : '';
+  return `<article class="chat-mini ${direct?'direct-chat-mini':'group-chat-mini'}" data-chat-card="${c.id}">${avatar(c.cover,c.title,'chat-mini-cover')}<div class="chat-mini-content">${direct?'<span class="direct-chat-label">PRIVATE MESSAGE · 1 TO 1</span>':`<div class="chat-admin">${esc(c.category||'Community')} · ${esc(c.invite_policy||'creator')} invites</div>`}<button class="chat-title-button" data-chat-info="${c.id}">${esc(c.title)}</button><div class="chat-online">${last}</div><div class="chat-mini-actions">${c.joined?`<button class="small-primary" data-open-chat="${c.id}">Open ${direct?'Conversation':'Chat'}</button>`:`<button class="small-outline" data-chat-info="${c.id}">View & Join</button>`}${ownerActions}</div></div></article>`;
 }
+
 function bindPostActions() {
   document.querySelectorAll('[data-like-post]').forEach(b=>b.onclick=async()=>{if(b.dataset.busy==='1')return;b.dataset.busy='1';try{const result=await api(`/posts/${b.dataset.likePost}/like`,{method:'POST'});b.classList.toggle('liked',result.liked);const count=b.querySelector('span')||b;b.innerHTML=`${result.liked?'♥':'♡'} <span>${result.likes}</span>`;document.querySelectorAll(`[data-post="${b.dataset.likePost}"] [data-like-post]`).forEach(other=>{other.classList.toggle('liked',result.liked);other.innerHTML=`${result.liked?'♥':'♡'} <span>${result.likes}</span>`;});}catch(e){showToast(e.message);}finally{b.dataset.busy='0';}});
   document.querySelectorAll('[data-comment]').forEach(b=>b.onclick=()=>openComments(Number(b.dataset.comment)));
   document.querySelectorAll('[data-post-details]').forEach(b=>b.onclick=()=>openPostDetail(Number(b.dataset.postDetails)));
   document.querySelectorAll('[data-share-post]').forEach(b=>b.onclick=()=>shareLink(`/post/${b.dataset.sharePost}`));
+  document.querySelectorAll('[data-delete-post-card]').forEach(b=>b.onclick=()=>deleteOwnPost(Number(b.dataset.deletePostCard),false));
   bindUserActions(); bindImageViewers();
 }
 function bindForumActions() {
   document.querySelectorAll('[data-like-forum]').forEach(b=>b.onclick=async()=>{if(b.dataset.busy==='1')return;b.dataset.busy='1';try{const result=await api(`/forums/${b.dataset.likeForum}/like`,{method:'POST'});b.classList.toggle('liked',result.liked);b.textContent=`${result.liked?'♥':'♡'} ${result.likes}`;}catch(e){showToast(e.message);}finally{b.dataset.busy='0';}});
   document.querySelectorAll('[data-open-forum]').forEach(b=>b.onclick=()=>openForumDetail(Number(b.dataset.openForum)));
   document.querySelectorAll('[data-share-forum]').forEach(b=>b.onclick=()=>shareLink(`/forum/${b.dataset.shareForum}`));
+  document.querySelectorAll('[data-delete-forum-card]').forEach(b=>b.onclick=()=>deleteOwnForum(Number(b.dataset.deleteForumCard),false));
   bindUserActions();
 }
 function bindChatActions() {
   document.querySelectorAll('[data-open-chat]').forEach(b=>b.onclick=()=>openChat(Number(b.dataset.openChat)));
   document.querySelectorAll('[data-chat-info]').forEach(b=>b.onclick=()=>openChatDetails(Number(b.dataset.chatInfo)));
+  document.querySelectorAll('[data-delete-group-chat]').forEach(b=>b.onclick=()=>deleteGroupChat(Number(b.dataset.deleteGroupChat)));
 }
 async function refreshCurrentFeed() {
   if(activeTab==='home') return renderHome();
@@ -253,20 +258,35 @@ async function renderChats(userId=null,title='Chats') {
   document.querySelectorAll('[data-chat-filter]').forEach(b=>b.onclick=()=>{chatFilter=b.dataset.chatFilter;renderChats(userId,title);}); bindChatActions();
 }
 async function openChatDetails(id) {
-  const chat=await api(`/chats/${id}`);
-  const members=chat.members||[];
-  const isDirect=chat.chat_type==='direct';
-  const isOwner=!isDirect && chat.created_by===me.id;
-  const actions=isDirect
-    ? '<button class="primary-btn" id="detail-open-chat">Open Conversation</button>'
-    : `${chat.joined?'<button class="primary-btn" id="detail-open-chat">Open Chat</button>':'<button class="primary-btn" id="detail-join-chat">Join Chat</button>'}${chat.joined?'<button class="outline-btn" id="detail-leave-chat">Leave Chat</button>':''}${isOwner?'<button class="danger-btn" id="detail-delete-chat">Delete Chat</button>':''}`;
-  showModal(isDirect?'Private conversation':'Chat information',`${!isDirect?`<div class="chat-detail-cover" style="background-image:url('${esc(chat.cover)}')"></div>`:''}<div class="chat-detail-heading"><h3>${esc(chat.title)}</h3><span class="category-pill">${isDirect?'Private message':esc(chat.category)}</span></div><p class="chat-detail-description">${esc(chat.description||'No description added yet.')}</p><div class="chat-stat-grid"><div><b>${chat.participants}</b><span>${isDirect?'Participants':'Members'}</span></div><div><b>${chat.online_count}</b><span>Online</span></div><div><b>${esc(chat.admin)}</b><span>${isDirect?'Started by':'Admin'}</span></div></div><div class="modal-section-title">Members (${members.length})</div><div class="member-list">${members.slice(0,30).map(m=>`<div class="member-row">${profileButton(m.id,m.username,m.avatar,'inline-profile-trigger')}<div><button class="author-name" data-open-user="${m.id}">${esc(m.username)}</button><small>${m.id===chat.created_by?'Creator':'Member'}</small></div><span class="presence ${m.is_online?'online':''}">${m.is_online?'Online':'Offline'}</span></div>`).join('')||'<div class="empty-state">No visible members yet.</div>'}</div><div class="modal-actions chat-detail-actions">${actions}</div>`);
-  bindUserActions();
-  document.getElementById('detail-open-chat')?.addEventListener('click',()=>{closeModal();openChat(id);});
-  document.getElementById('detail-join-chat')?.addEventListener('click',async()=>{try{await api(`/chats/${id}/join`,{method:'POST'});closeModal();showToast('You joined the chat');await renderChats();await openChat(id);}catch(e){showToast(e.message);}});
-  document.getElementById('detail-leave-chat')?.addEventListener('click',()=>leaveGroupChat(id));
-  document.getElementById('detail-delete-chat')?.addEventListener('click',()=>deleteGroupChat(id));
+  try {
+    const chat=await api(`/chats/${id}`);
+    const members=chat.members||[];
+    const isDirect=chat.chat_type==='direct';
+    const isOwner=!!chat.is_owner;
+    const invitePolicyLabel={creator:'Only the creator',admins:'Admins and creator',members:'Any group member'}[chat.invite_policy]||'Only the creator';
+    const actions=isDirect
+      ? '<button class="primary-btn" id="detail-open-chat">Open Conversation</button>'
+      : `${chat.joined?'<button class="primary-btn" id="detail-open-chat">Open Chat</button>':'<button class="primary-btn" id="detail-join-chat">Join Chat</button>'}${chat.joined?'<button class="outline-btn" id="detail-leave-chat">Leave Chat</button>':''}${isOwner?'<button class="danger-btn" id="detail-delete-chat">Delete Chat</button>':''}`;
+    const memberRows=members.map(m=>`<div class="member-row">${profileButton(m.id,m.username,m.avatar,'inline-profile-trigger')}<div><button class="author-name" data-open-user="${m.id}">${esc(m.username)}</button><small>${m.role==='creator'?'Creator':m.role==='admin'?'Administrator':'Member'}</small></div><span class="presence ${m.is_online?'online':''}">${m.is_online?'Online':'Offline'}</span>${isOwner&&m.id!==me.id?`<button class="small-outline" data-chat-role-user="${m.id}" data-chat-role="${m.role==='admin'?'member':'admin'}">${m.role==='admin'?'Remove admin':'Make admin'}</button>`:''}</div>`).join('');
+    let candidateOptions='';
+    if(chat.can_invite){
+      const candidates=await api(`/chats/${id}/inviteable-users`);
+      candidateOptions=candidates.map(u=>`<option value="${u.id}">${esc(u.username)}</option>`).join('');
+    }
+    const invitePanel=!isDirect&&chat.joined&&chat.can_invite?`<div class="chat-invite-panel"><div class="modal-section-title">Invite participant</div><form id="chat-invite-form" class="inline-invite-form"><select class="field" name="user_id" required>${candidateOptions||'<option value="">No users available</option>'}</select><button class="small-primary" ${candidateOptions?'':'disabled'}>Invite</button></form></div>`:'';
+    const policyPanel=!isDirect&&isOwner?`<div class="chat-policy-panel"><div class="modal-section-title">Who can invite?</div><form id="chat-policy-form" class="inline-invite-form"><select class="field" name="invite_policy"><option value="creator" ${chat.invite_policy==='creator'?'selected':''}>Only creator</option><option value="admins" ${chat.invite_policy==='admins'?'selected':''}>Admins and creator</option><option value="members" ${chat.invite_policy==='members'?'selected':''}>Any group member</option></select><button class="small-primary">Save</button></form><small>Only the creator can change this rule and appoint administrators.</small></div>`:'';
+    showModal(isDirect?'Private conversation':'Chat information',`${!isDirect?`<div class="chat-detail-cover" style="background-image:url('${esc(chat.cover)}')"></div>`:''}<div class="chat-detail-heading"><h3>${esc(chat.title)}</h3><span class="category-pill">${isDirect?'Private message':esc(chat.category)}</span></div><p class="chat-detail-description">${esc(chat.description||'No description added yet.')}</p><div class="chat-stat-grid"><div><b>${chat.participants}</b><span>${isDirect?'Participants':'Members'}</span></div><div><b>${chat.online_count}</b><span>Online</span></div><div><b>${esc(chat.admin)}</b><span>${isDirect?'Started by':'Creator'}</span></div></div>${!isDirect?`<div class="invite-policy-note">Invitation rule: ${invitePolicyLabel}</div>`:''}<div class="modal-section-title">Members (${members.length})</div><div class="member-list">${memberRows||'<div class="empty-state">No visible members yet.</div>'}</div>${policyPanel}${invitePanel}<div class="modal-actions chat-detail-actions">${actions}</div>`);
+    bindUserActions();
+    document.getElementById('detail-open-chat')?.addEventListener('click',()=>{closeModal();openChat(id);});
+    document.getElementById('detail-join-chat')?.addEventListener('click',async()=>{try{await api(`/chats/${id}/join`,{method:'POST'});closeModal();showToast('You joined the chat');await renderChats();await openChat(id);}catch(e){showToast(e.message);}});
+    document.getElementById('detail-leave-chat')?.addEventListener('click',()=>leaveGroupChat(id));
+    document.getElementById('detail-delete-chat')?.addEventListener('click',()=>deleteGroupChat(id));
+    document.getElementById('chat-policy-form')?.addEventListener('submit',async e=>{e.preventDefault();try{const invite_policy=new FormData(e.currentTarget).get('invite_policy');await api(`/chats/${id}/invite-policy`,{method:'PATCH',body:JSON.stringify({invite_policy})});showToast('Invitation permissions updated');await openChatDetails(id);}catch(err){showToast(err.message);}});
+    document.getElementById('chat-invite-form')?.addEventListener('submit',async e=>{e.preventDefault();try{const user_id=Number(new FormData(e.currentTarget).get('user_id'));await api(`/chats/${id}/invites`,{method:'POST',body:JSON.stringify({user_id})});showToast('Participant invited');await openChatDetails(id);}catch(err){showToast(err.message);}});
+    document.querySelectorAll('[data-chat-role-user]').forEach(b=>b.addEventListener('click',async()=>{try{await api(`/chats/${id}/members/${b.dataset.chatRoleUser}/role`,{method:'PATCH',body:JSON.stringify({role:b.dataset.chatRole})});showToast('Member role updated');await openChatDetails(id);}catch(err){showToast(err.message);}}));
+  } catch(err) { showToast(err.message); }
 }
+
 async function openChat(id) {
   const chat=await api(`/chats/${id}`);
   if(!chat.joined){return openChatDetails(id);}
@@ -319,10 +339,7 @@ async function openPostDetail(id) {
   const ownerActions=p.user_id===me.id?'<button class="danger-btn" id="post-delete-own">Delete post</button>':'';
   showModal('Post',`<div class="post-detail"><div class="compact-user">${profileButton(p.user_id,p.username,p.avatar,'inline-profile-trigger')}<div><button class="author-name" data-open-user="${p.user_id}">${esc(p.username)}</button><div class="compact-sub">${esc(p.category)} · ${timeAgo(p.created_at)}</div></div></div>${p.image?`<button class="image-viewer-trigger post-detail-image-trigger" data-view-image="${esc(p.image)}" aria-label="View image full size"><img class="post-detail-image" src="${esc(p.image)}" alt="Post image"></button>`:''}<h3>${esc(p.title)}</h3><p>${esc(p.body)}</p><div class="card-stats"><button class="action-btn ${p.liked?'liked':''}" data-like-post="${p.id}">${p.liked?'♥':'♡'} <span>${p.likes}</span></button><button class="action-btn" data-comment="${p.id}">☏ <span>${p.comments}</span> comments</button></div><button class="primary-btn" id="post-open-comments">View comments</button>${ownerActions}</div>`);
   document.getElementById('post-open-comments').onclick=()=>openComments(id); bindPostActions(); bindImageViewers(); bindUserActions();
-  document.getElementById('post-delete-own')?.addEventListener('click',async()=>{
-    if(!confirm('Delete this post permanently?'))return;
-    try{await api(`/posts/${id}`,{method:'DELETE'});closeModal();showToast('Post deleted');if(screen.querySelector('#home-posts'))await renderHome();else await renderPosts(currentPostsUser,currentPostsTitle);}catch(err){showToast(err.message);}
-  });
+  document.getElementById('post-delete-own')?.addEventListener('click',()=>deleteOwnPost(id,true));
 }
 async function openForumDetail(forumId) {
   const [forum,comments]=await Promise.all([api(`/forums/${forumId}`),api(`/forums/${forumId}/comments`)]);
@@ -330,7 +347,7 @@ async function openForumDetail(forumId) {
   showModal('Discussion',`<article class="forum-detail-root"><div class="compact-user">${profileButton(forum.user_id,forum.username,forum.avatar,'inline-profile-trigger')}<div><button class="author-name" data-open-user="${forum.user_id}">${esc(forum.username)}</button><div class="compact-sub">f/${esc(forum.category)} · ${timeAgo(forum.created_at)}</div></div></div><p>${esc(forum.body)}</p><div class="card-stats"><button class="action-btn ${forum.liked?'liked':''}" id="forum-detail-like">♡ ${forum.likes}</button><span>☏ ${forum.comments} replies</span></div>${ownerActions}</article><div class="thread-heading">Comments and replies</div><div id="forum-thread">${renderCommentTree(comments,null)}</div><form class="modal-form" id="forum-reply-form"><textarea class="textarea" name="body" placeholder="Write a comment..." maxlength="1000" required></textarea><button class="primary-btn">Reply</button></form>`);
   bindUserActions();
   document.getElementById('forum-detail-like').onclick=async()=>{const result=await api(`/forums/${forumId}/like`,{method:'POST'});document.getElementById('forum-detail-like').textContent=`${result.liked?'♥':'♡'} ${result.likes}`;document.getElementById('forum-detail-like').classList.toggle('liked',result.liked);if(activeTab==='forum')renderForum();};
-  document.getElementById('forum-delete-own')?.addEventListener('click',async()=>{if(!confirm('Delete this discussion and its replies?'))return;try{await api(`/forums/${forumId}`,{method:'DELETE'});closeModal();showToast('Discussion deleted');if(screen.querySelector('#home-forums'))await renderHome();else await renderForum(currentForumUser,currentForumTitle);}catch(e){showToast(e.message);}});
+  document.getElementById('forum-delete-own')?.addEventListener('click',()=>deleteOwnForum(forumId,true));
   document.querySelectorAll('[data-reply-to]').forEach(b=>b.onclick=()=>{
     const parent=Number(b.dataset.replyTo); const form=document.getElementById('forum-reply-form'); form.elements.body.value=`@${b.dataset.replyName} `; form.dataset.parentId=String(parent); form.querySelector('button').textContent='Send reply'; form.elements.body.focus();
   });
@@ -347,7 +364,7 @@ function openCreateModal(type='chooser') {
     document.querySelectorAll('[data-create-type]').forEach(b=>b.onclick=()=>openCreateModal(b.dataset.createType)); return;
   }
   const title=type==='forum'?'Start a discussion':type==='chat'?'Create a chat':'Create a post';
-  const form=type==='chat'?`<label>Chat name<input class="field" name="title" placeholder="Name your chat" maxlength="80" required></label><label>Category<input class="field" name="category" list="category-options" value="Community" maxlength="32" required></label><label>Description<textarea class="textarea" name="description" placeholder="What is this chat about?" maxlength="400"></textarea></label><label>Chat cover image (optional)<input class="field" type="file" id="create-image" name="image_file" accept="image/png,image/jpeg,image/gif,image/webp"></label><div class="upload-preview" id="upload-preview"></div>`:type==='forum'?`<label>Category<input class="field" name="category" list="category-options" placeholder="e.g. Vocaloid, Anime, Art" maxlength="32" required></label><label>Your discussion<textarea class="textarea" name="body" placeholder="What would you like to discuss?" maxlength="2000" required></textarea></label>`:`<label>Title<input class="field" name="title" placeholder="Give your post a title" maxlength="100" required></label><label>Category<input class="field" name="category" list="category-options" placeholder="e.g. Art, Anime, Vocaloid" value="Art" maxlength="32" required></label><label>Description<textarea class="textarea" name="body" placeholder="Share something with the community..." maxlength="2000" required></textarea></label><label>Add image (optional)<input class="field" type="file" id="create-image" name="image_file" accept="image/png,image/jpeg,image/gif,image/webp"></label><div class="upload-preview" id="upload-preview"></div>`;
+  const form=type==='chat'?`<label>Chat name<input class="field" name="title" placeholder="Name your chat" maxlength="80" required></label><label>Category<input class="field" name="category" list="category-options" value="Community" maxlength="32" required></label><label>Description<textarea class="textarea" name="description" placeholder="What is this chat about?" maxlength="400"></textarea></label><label>Who can invite participants?<select class="field" name="invite_policy"><option value="creator" selected>Only me (creator)</option><option value="admins">Admins and creator</option><option value="members">Any group member</option></select></label><label>Chat cover image (optional)<input class="field" type="file" id="create-image" name="image_file" accept="image/png,image/jpeg,image/gif,image/webp"></label><div class="upload-preview" id="upload-preview"></div>`:type==='forum'?`<label>Category<input class="field" name="category" list="category-options" placeholder="e.g. Vocaloid, Anime, Art" maxlength="32" required></label><label>Your discussion<textarea class="textarea" name="body" placeholder="What would you like to discuss?" maxlength="2000" required></textarea></label>`:`<label>Title<input class="field" name="title" placeholder="Give your post a title" maxlength="100" required></label><label>Category<input class="field" name="category" list="category-options" placeholder="e.g. Art, Anime, Vocaloid" value="Art" maxlength="32" required></label><label>Description<textarea class="textarea" name="body" placeholder="Share something with the community..." maxlength="2000" required></textarea></label><label>Add image (optional)<input class="field" type="file" id="create-image" name="image_file" accept="image/png,image/jpeg,image/gif,image/webp"></label><div class="upload-preview" id="upload-preview"></div>`;
   showModal(title,`<form class="modal-form" id="create-form">${form}<datalist id="category-options"><option value="Art"></option><option value="Information"></option><option value="Survey"></option><option value="Furry"></option><option value="DnD"></option><option value="Minecraft"></option><option value="Project Sekai"></option><option value="Vocaloid"></option><option value="Anime"></option><option value="Music"></option><option value="Role-play"></option></datalist><div class="modal-error" id="create-error"></div><button class="primary-btn">${type==='forum'?'Publish Discussion':type==='chat'?'Create Chat':'Publish Post'}</button></form>`);
   const createImage=document.getElementById('create-image');
   createImage?.addEventListener('change',()=>{const preview=document.getElementById('upload-preview');const file=createImage.files?.[0];if(!preview)return;preview.innerHTML='';if(file){if(!file.type.startsWith('image/')){showToast('Please choose an image file');createImage.value='';return;}const img=document.createElement('img');img.src=URL.createObjectURL(file);img.onload=()=>URL.revokeObjectURL(img.src);img.alt='Selected image preview';preview.appendChild(img);}});
@@ -371,7 +388,7 @@ async function renderProfile() {
   setActiveNav('profile');
   const [posts,forums,chats]=await Promise.all([api(`/posts?user_id=${me.id}&limit=100`),api(`/forums?user_id=${me.id}`),api('/chats')]);
   const myChats=chats.filter(c=>c.chat_type!=='direct' && c.created_by===me.id);
-  screen.innerHTML=`${header('Profile','notifications')}<section class="profile-head">${avatar(me.avatar,me.username,'profile-avatar')}<div class="profile-info"><div class="profile-name">${esc(me.username)}</div><div class="profile-email">${esc(me.email)}</div><p>${esc(me.bio||'Add a short bio about yourself.')}</p></div></section><div class="profile-stats"><button data-profile-action="posts"><b>${posts.length}</b><span>My Posts</span></button><button data-profile-action="forums"><b>${forums.length}</b><span>My Forums</span></button><button data-profile-action="chats"><b>${myChats.length}</b><span>My Chats</span></button></div><div class="profile-menu"><button class="profile-row" data-profile-action="edit">Edit Profile <span>›</span></button><button class="profile-row" data-profile-action="friends">Friends & Requests <span>›</span></button><button class="profile-row" data-profile-action="blocks">Blocked accounts <span>›</span></button><button class="profile-row" data-profile-action="settings">Settings & Privacy <span>›</span></button><button class="profile-row" data-profile-action="contact">Contact Us <span>›</span></button><button class="profile-row bomb-profile-action" data-profile-action="bomb">💣 Chaos mode <span>Try it</span></button><button class="profile-row danger" data-profile-action="logout">Logout <span></span></button><div class="profile-version">E FUN · App Version 2.2</div></div>`;
+  screen.innerHTML=`${header('Profile','notifications')}<section class="profile-head">${avatar(me.avatar,me.username,'profile-avatar')}<div class="profile-info"><div class="profile-name">${esc(me.username)}</div><div class="profile-email">${esc(me.email)}</div><p>${esc(me.bio||'Add a short bio about yourself.')}</p></div></section><div class="profile-stats"><button data-profile-action="posts"><b>${posts.length}</b><span>My Posts</span></button><button data-profile-action="forums"><b>${forums.length}</b><span>My Forums</span></button><button data-profile-action="chats"><b>${myChats.length}</b><span>My Chats</span></button></div><div class="profile-menu"><button class="profile-row" data-profile-action="edit">Edit Profile <span>›</span></button><button class="profile-row" data-profile-action="friends">Friends & Requests <span>›</span></button><button class="profile-row" data-profile-action="blocks">Blocked accounts <span>›</span></button><button class="profile-row" data-profile-action="settings">Settings & Privacy <span>›</span></button><button class="profile-row" data-profile-action="contact">Contact Us <span>›</span></button><button class="profile-row bomb-profile-action" data-profile-action="bomb">💣 Chaos mode <span>Try it</span></button><button class="profile-row danger" data-profile-action="logout">Logout <span></span></button><div class="profile-version">E FUN · App Version 2.3</div></div>`;
   bindHeaderActions(); document.querySelectorAll('[data-profile-action]').forEach(b=>b.onclick=()=>profileAction(b.dataset.profileAction));
 }
 async function profileAction(action) {
@@ -454,6 +471,16 @@ async function runSearch(query,inModal=false) {
   document.querySelectorAll('[data-search-forum]').forEach(b=>b.onclick=()=>openForumDetail(Number(b.dataset.searchForum)));
   document.querySelectorAll('[data-search-chat]').forEach(b=>b.onclick=()=>openChatDetails(Number(b.dataset.searchChat)));
   bindUserActions();
+}
+async function deleteOwnPost(postId, closeDetails=true) {
+  if(!confirm('Delete this post permanently?'))return;
+  try { await api(`/posts/${postId}`,{method:'DELETE'}); if(closeDetails)closeModal(); showToast('Post deleted'); if(screen.querySelector('#home-posts'))await renderHome(); else await renderPosts(currentPostsUser,currentPostsTitle); }
+  catch(err){showToast(err.message);}
+}
+async function deleteOwnForum(forumId, closeDetails=true) {
+  if(!confirm('Delete this discussion and all of its replies?'))return;
+  try { await api(`/forums/${forumId}`,{method:'DELETE'}); if(closeDetails)closeModal(); showToast('Discussion deleted'); if(screen.querySelector('#home-forums'))await renderHome(); else await renderForum(currentForumUser,currentForumTitle); }
+  catch(err){showToast(err.message);}
 }
 async function deleteGroupChat(chatId) {
   if(!confirm('Delete this group chat for everyone? Its messages will also be deleted.'))return;

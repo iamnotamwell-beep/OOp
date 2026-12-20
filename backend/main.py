@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,10 +18,19 @@ from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Upload
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+# In a PyInstaller build, frontend assets are unpacked into sys._MEIPASS while
+# mutable data must live outside that temporary directory. In source mode the
+# project keeps its original ./data and ./frontend/uploads layout.
+BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 FRONTEND_DIR = BASE_DIR / "frontend"
-UPLOAD_DIR = FRONTEND_DIR / "uploads"
-DEFAULT_DB = BASE_DIR / "data" / "efun.sqlite3"
+if getattr(sys, "frozen", False):
+    _app_data_root = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "EFUN"
+    APP_DATA_DIR = _app_data_root / "data"
+    UPLOAD_DIR = _app_data_root / "uploads"
+else:
+    APP_DATA_DIR = Path(os.getenv("EFUN_DATA_DIR", str(BASE_DIR / "data")))
+    UPLOAD_DIR = Path(os.getenv("EFUN_UPLOAD_DIR", str(FRONTEND_DIR / "uploads")))
+DEFAULT_DB = Path(os.getenv("EFUN_DB_PATH", str(APP_DATA_DIR / "efun.sqlite3")))
 DEMO_EMAIL = "demo@efun.app"
 DEMO_PASSWORD = "Efun2026!"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -122,13 +132,15 @@ CREATE TABLE IF NOT EXISTS chats (
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     chat_type TEXT NOT NULL DEFAULT 'group',
     direct_user_low INTEGER REFERENCES users(id) ON DELETE CASCADE,
-    direct_user_high INTEGER REFERENCES users(id) ON DELETE CASCADE
+    direct_user_high INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    invite_policy TEXT NOT NULL DEFAULT 'creator' CHECK(invite_policy IN ('creator','admins','members'))
 );
 CREATE TABLE IF NOT EXISTS chat_members (
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     joined_at TEXT NOT NULL,
     is_online INTEGER NOT NULL DEFAULT 0,
+    role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('creator','admin','member')) ,
     PRIMARY KEY (chat_id, user_id)
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -219,6 +231,19 @@ class ChatInput(BaseModel):
     description: str = Field(default="", max_length=400)
     category: str = Field(default="Community", min_length=1, max_length=32)
     cover: str = Field(default="/assets/community-cover.jpg", max_length=240)
+    invite_policy: str = Field(default="creator", pattern="^(creator|admins|members)$")
+
+
+class ChatInvitePolicyInput(BaseModel):
+    invite_policy: str = Field(pattern="^(creator|admins|members)$")
+
+
+class ChatInviteInput(BaseModel):
+    user_id: int = Field(gt=0)
+
+
+class ChatMemberRoleInput(BaseModel):
+    role: str = Field(pattern="^(admin|member)$")
 
 
 class MessageInput(BaseModel):
@@ -242,7 +267,7 @@ class SettingsInput(BaseModel):
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
-    database = Path(db_path or os.getenv("EFUN_DB_PATH", DEFAULT_DB))
+    database = Path(db_path or DEFAULT_DB)
     database.parent.mkdir(parents=True, exist_ok=True)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -253,8 +278,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     app = FastAPI(
         title="E FUN API",
-        version="2.2.0",
-        description="API for the E FUN fandom social application, including private messages and owner content controls.",
+        version="2.3.0",
+        description="API for the E FUN fandom social application, including ownership controls and role-based group invitations.",
         lifespan=lifespan,
     )
     app.state.db_path = database
@@ -290,9 +315,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             ensure_column(conn, "chats", "chat_type", "TEXT NOT NULL DEFAULT 'group'")
             ensure_column(conn, "chats", "direct_user_low", "INTEGER REFERENCES users(id) ON DELETE CASCADE")
             ensure_column(conn, "chats", "direct_user_high", "INTEGER REFERENCES users(id) ON DELETE CASCADE")
+            ensure_column(conn, "chats", "invite_policy", "TEXT NOT NULL DEFAULT 'creator'")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_chats_direct_pair ON chats(direct_user_low,direct_user_high) WHERE chat_type='direct'")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_chats_type ON chats(chat_type)")
             ensure_column(conn, "chat_members", "is_online", "INTEGER NOT NULL DEFAULT 0")
+            ensure_column(conn, "chat_members", "role", "TEXT NOT NULL DEFAULT 'member'")
             ensure_column(conn, "messages", "is_system", "INTEGER NOT NULL DEFAULT 0")
             ensure_column(conn, "messages", "attachment_url", "TEXT NOT NULL DEFAULT ''")
             ensure_column(conn, "messages", "attachment_name", "TEXT NOT NULL DEFAULT ''")
@@ -572,6 +599,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             # Synchronise cached chat counts with membership records.
             conn.execute("UPDATE chats SET participants=(SELECT COUNT(*) FROM chat_members m WHERE m.chat_id=chats.id) WHERE EXISTS(SELECT 1 FROM chat_members m WHERE m.chat_id=chats.id)")
             conn.execute("UPDATE chats SET online_count=(SELECT COUNT(*) FROM chat_members m WHERE m.chat_id=chats.id AND m.is_online=1) WHERE EXISTS(SELECT 1 FROM chat_members m WHERE m.chat_id=chats.id)")
+            # Restore owner roles for chat memberships created before role-based invitations.
+            conn.execute("UPDATE chat_members SET role='creator' WHERE chat_id IN (SELECT id FROM chats WHERE created_by=chat_members.user_id)")
             conn.commit()
 
     def get_user_from_token(authorization: Optional[str]) -> sqlite3.Row:
@@ -608,10 +637,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     def chat_payload(conn: sqlite3.Connection, chat: sqlite3.Row, user_id: int) -> dict:
         row = dict(chat)
-        row["joined"] = bool(conn.execute("SELECT 1 FROM chat_members WHERE chat_id=? AND user_id=?", (chat["id"], user_id)).fetchone())
+        membership = conn.execute("SELECT role FROM chat_members WHERE chat_id=? AND user_id=?", (chat["id"], user_id)).fetchone()
+        row["joined"] = bool(membership)
+        row["member_role"] = membership["role"] if membership else None
+        row["is_owner"] = bool(chat["created_by"] is not None and int(chat["created_by"]) == int(user_id))
         row["participants"] = int(conn.execute("SELECT COUNT(*) FROM chat_members WHERE chat_id=?", (chat["id"],)).fetchone()[0])
         row["online_count"] = conn.execute("SELECT COUNT(*) FROM chat_members WHERE chat_id=? AND is_online=1", (chat["id"],)).fetchone()[0]
         row["is_direct"] = row.get("chat_type", "group") == "direct"
+        row["invite_policy"] = row.get("invite_policy", "creator")
+        row["can_invite"] = bool(not row["is_direct"] and membership and (row["invite_policy"] == "members" or (row["invite_policy"] == "admins" and membership["role"] in ("creator", "admin")) or (row["invite_policy"] == "creator" and row["is_owner"])))
+        row["can_manage_invites"] = bool(not row["is_direct"] and row["is_owner"])
         if row["is_direct"]:
             other = conn.execute("SELECT u.id,u.username,u.avatar FROM chat_members m JOIN users u ON u.id=m.user_id WHERE m.chat_id=? AND m.user_id<>? LIMIT 1", (chat["id"], user_id)).fetchone()
             row["other_member"] = dict(other) if other else None
@@ -1130,8 +1165,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             settings = {}
         is_online = 1 if settings.get("online_status", True) else 0
         with connect() as conn:
-            chat_id = conn.execute("INSERT INTO chats(title,description,cover,admin,participants,online_count,online,category,created_by) VALUES(?,?,?,?,1,?,1,?,?)", (data.title.strip(), data.description.strip(), data.cover.strip(), user["username"], is_online, data.category.strip(), user["id"])).lastrowid
-            conn.execute("INSERT INTO chat_members(chat_id,user_id,joined_at,is_online) VALUES(?,?,?,?)", (chat_id, user["id"], iso(), is_online))
+            chat_id = conn.execute("INSERT INTO chats(title,description,cover,admin,participants,online_count,online,category,created_by,invite_policy) VALUES(?,?,?,?,1,?,1,?,?,?)", (data.title.strip(), data.description.strip(), data.cover.strip(), user["username"], is_online, data.category.strip(), user["id"], data.invite_policy)).lastrowid
+            conn.execute("INSERT INTO chat_members(chat_id,user_id,joined_at,is_online,role) VALUES(?,?,?,?, 'creator')", (chat_id, user["id"], iso(), is_online))
             conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at,is_system) VALUES(?,?,?,?,1)", (chat_id, user["id"], f"{user['username']} created the chat", iso()))
             conn.commit()
         return {"id": chat_id, "message": "Chat created"}
@@ -1193,7 +1228,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             else:
                 chat_id = int(chat["id"])
             for member_id in (int(user["id"]), target_id):
-                conn.execute("INSERT OR IGNORE INTO chat_members(chat_id,user_id,joined_at,is_online) VALUES(?,?,?,0)", (chat_id, member_id, iso()))
+                conn.execute("INSERT OR IGNORE INTO chat_members(chat_id,user_id,joined_at,is_online,role) VALUES(?,?,?,0,'member')", (chat_id, member_id, iso()))
             if created:
                 conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at,is_system) VALUES(?,?,?, ?,1)", (chat_id, user["id"], "Private conversation started", iso()))
                 add_notification(conn, target_id, "New private conversation", f"{user['username']} started a conversation with you.")
@@ -1211,9 +1246,94 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if chat["chat_type"] == "direct" and not conn.execute("SELECT 1 FROM chat_members WHERE chat_id=? AND user_id=?", (chat_id, user["id"])).fetchone():
                 raise HTTPException(404, "Conversation not found")
             payload = chat_payload(conn, chat, user["id"])
-            members = conn.execute("SELECT u.id,u.username,u.avatar,u.bio,m.joined_at,m.is_online FROM chat_members m JOIN users u ON u.id=m.user_id WHERE m.chat_id=? AND m.user_id NOT IN (SELECT blocked_user_id FROM user_blocks WHERE user_id=?) ORDER BY m.is_online DESC,u.username", (chat_id, user["id"])).fetchall()
+            members = conn.execute("SELECT u.id,u.username,u.avatar,u.bio,m.joined_at,m.is_online,m.role FROM chat_members m JOIN users u ON u.id=m.user_id WHERE m.chat_id=? AND m.user_id NOT IN (SELECT blocked_user_id FROM user_blocks WHERE user_id=?) ORDER BY CASE m.role WHEN 'creator' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END,m.is_online DESC,u.username", (chat_id, user["id"])).fetchall()
             payload["members"] = [dict(row) for row in members]
         return payload
+
+    @app.patch("/api/chats/{chat_id}/invite-policy")
+    def update_chat_invite_policy(chat_id: int, data: ChatInvitePolicyInput, user: sqlite3.Row = Depends(current_user)) -> dict:
+        with connect() as conn:
+            chat = ensure_chat_exists(conn, chat_id)
+            if chat["chat_type"] != "group":
+                raise HTTPException(400, "Private conversations do not have invitation settings")
+            if chat["created_by"] is None or int(chat["created_by"]) != int(user["id"]):
+                raise HTTPException(403, "Only the chat creator can change invitation permissions")
+            conn.execute("UPDATE chats SET invite_policy=? WHERE id=?", (data.invite_policy, chat_id))
+            conn.commit()
+        return {"updated": True, "invite_policy": data.invite_policy}
+
+    @app.get("/api/chats/{chat_id}/inviteable-users")
+    def list_inviteable_users(chat_id: int, q: str = Query(default="", max_length=80), user: sqlite3.Row = Depends(current_user)) -> list[dict]:
+        term = f"%{q.strip()}%"
+        with connect() as conn:
+            chat = ensure_chat_exists(conn, chat_id)
+            if chat["chat_type"] != "group":
+                raise HTTPException(400, "Private conversations cannot invite additional members")
+            membership = conn.execute("SELECT role FROM chat_members WHERE chat_id=? AND user_id=?", (chat_id, user["id"])).fetchone()
+            if not membership:
+                raise HTTPException(403, "Join this group before inviting participants")
+            policy = chat["invite_policy"] or "creator"
+            allowed = policy == "members" or (policy == "admins" and membership["role"] in ("creator", "admin")) or (policy == "creator" and int(chat["created_by"] or 0) == int(user["id"]))
+            if not allowed:
+                raise HTTPException(403, "You do not have permission to invite participants")
+            rows = conn.execute(
+                "SELECT id,username,avatar,bio FROM users WHERE id<>? AND username LIKE ? "
+                "AND id NOT IN (SELECT user_id FROM chat_members WHERE chat_id=?) "
+                "AND id NOT IN (SELECT blocked_user_id FROM user_blocks WHERE user_id=?) "
+                "AND id NOT IN (SELECT user_id FROM user_blocks WHERE blocked_user_id=?) ORDER BY username LIMIT 100",
+                (user["id"], term, chat_id, user["id"], user["id"]),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    @app.post("/api/chats/{chat_id}/invites", status_code=201)
+    def invite_chat_member(chat_id: int, data: ChatInviteInput, user: sqlite3.Row = Depends(current_user)) -> dict:
+        with connect() as conn:
+            chat = ensure_chat_exists(conn, chat_id)
+            if chat["chat_type"] != "group":
+                raise HTTPException(400, "Private conversations support only two participants")
+            membership = conn.execute("SELECT role FROM chat_members WHERE chat_id=? AND user_id=?", (chat_id, user["id"])).fetchone()
+            if not membership:
+                raise HTTPException(403, "Join this group before inviting participants")
+            policy = chat["invite_policy"] or "creator"
+            allowed = policy == "members" or (policy == "admins" and membership["role"] in ("creator", "admin")) or (policy == "creator" and int(chat["created_by"] or 0) == int(user["id"]))
+            if not allowed:
+                raise HTTPException(403, "You do not have permission to invite participants")
+            target = conn.execute("SELECT id,username FROM users WHERE id=?", (data.user_id,)).fetchone()
+            if not target:
+                raise HTTPException(404, "User not found")
+            blocked = conn.execute("SELECT 1 FROM user_blocks WHERE (user_id=? AND blocked_user_id=?) OR (user_id=? AND blocked_user_id=?)", (user["id"], data.user_id, data.user_id, user["id"])).fetchone()
+            if blocked:
+                raise HTTPException(403, "This user cannot be invited")
+            if conn.execute("SELECT 1 FROM chat_members WHERE chat_id=? AND user_id=?", (chat_id, data.user_id)).fetchone():
+                raise HTTPException(409, "This user is already a participant")
+            target_settings = conn.execute("SELECT settings_json FROM users WHERE id=?", (data.user_id,)).fetchone()
+            try:
+                is_online = 1 if json.loads(target_settings["settings_json"] or "{}").get("online_status", True) else 0
+            except (TypeError, ValueError):
+                is_online = 0
+            conn.execute("INSERT INTO chat_members(chat_id,user_id,joined_at,is_online,role) VALUES(?,?,?,?, 'member')", (chat_id, data.user_id, iso(), is_online))
+            conn.execute("UPDATE chats SET participants=(SELECT COUNT(*) FROM chat_members WHERE chat_id=?),online_count=(SELECT COUNT(*) FROM chat_members WHERE chat_id=? AND is_online=1) WHERE id=?", (chat_id, chat_id, chat_id))
+            conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at,is_system) VALUES(?,?,?,?,1)", (chat_id, user["id"], f"{user['username']} invited {target['username']} to the chat", iso()))
+            add_notification(conn, data.user_id, "Chat invitation", f"{user['username']} added you to {chat['title']}.")
+            conn.commit()
+        return {"invited": True, "user_id": data.user_id, "username": target["username"]}
+
+    @app.patch("/api/chats/{chat_id}/members/{target_user_id}/role")
+    def update_chat_member_role(chat_id: int, target_user_id: int, data: ChatMemberRoleInput, user: sqlite3.Row = Depends(current_user)) -> dict:
+        with connect() as conn:
+            chat = ensure_chat_exists(conn, chat_id)
+            if chat["chat_type"] != "group":
+                raise HTTPException(400, "Private conversations do not have administrator roles")
+            if chat["created_by"] is None or int(chat["created_by"]) != int(user["id"]):
+                raise HTTPException(403, "Only the chat creator can manage administrators")
+            if target_user_id == int(chat["created_by"]):
+                raise HTTPException(400, "The creator role cannot be changed")
+            member = conn.execute("SELECT user_id FROM chat_members WHERE chat_id=? AND user_id=?", (chat_id, target_user_id)).fetchone()
+            if not member:
+                raise HTTPException(404, "Chat participant not found")
+            conn.execute("UPDATE chat_members SET role=? WHERE chat_id=? AND user_id=?", (data.role, chat_id, target_user_id))
+            conn.commit()
+        return {"updated": True, "user_id": target_user_id, "role": data.role}
 
     @app.post("/api/chats/{chat_id}/join")
     def join_chat(chat_id: int, user: sqlite3.Row = Depends(current_user)) -> dict:
@@ -1226,7 +1346,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             chat = ensure_chat_exists(conn, chat_id)
             if chat["chat_type"] == "direct" and not conn.execute("SELECT 1 FROM chat_members WHERE chat_id=? AND user_id=?", (chat_id, user["id"])).fetchone():
                 raise HTTPException(404, "Conversation not found")
-            inserted = conn.execute("INSERT OR IGNORE INTO chat_members(chat_id,user_id,joined_at,is_online) VALUES(?,?,?,?)", (chat_id, user["id"], iso(), is_online))
+            inserted = conn.execute("INSERT OR IGNORE INTO chat_members(chat_id,user_id,joined_at,is_online,role) VALUES(?,?,?,?,'member')", (chat_id, user["id"], iso(), is_online))
             if inserted.rowcount:
                 conn.execute("UPDATE chats SET participants=(SELECT COUNT(*) FROM chat_members WHERE chat_id=?),online_count=(SELECT COUNT(*) FROM chat_members WHERE chat_id=? AND is_online=1) WHERE id=?", (chat_id, chat_id, chat_id))
                 conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at,is_system) VALUES(?,?,?,?,1)", (chat_id, user["id"], f"{user['username']} joined the chat", iso()))

@@ -404,3 +404,75 @@ def test_leaving_last_member_updates_count_and_demo_has_separate_direct_messages
     assert detail['participants'] == 0
     assert client.post(f'/api/chats/{chat_id}/join', headers=headers).json()['joined'] is True
     assert client.get(f'/api/chats/{chat_id}', headers=headers).json()['participants'] == 1
+
+
+def test_group_invitation_policy_creator_admins_and_any_member(client):
+    owner_login = auth_headers(client)
+    admin_signup = client.post('/api/auth/register', json={
+        'username': 'PolicyAdmin', 'email': 'policy.admin@example.com', 'password': 'Password123'
+    })
+    member_signup = client.post('/api/auth/register', json={
+        'username': 'PolicyMember', 'email': 'policy.member@example.com', 'password': 'Password123'
+    })
+    invitee_signup = client.post('/api/auth/register', json={
+        'username': 'PolicyInvitee', 'email': 'policy.invitee@example.com', 'password': 'Password123'
+    })
+    outsider_signup = client.post('/api/auth/register', json={
+        'username': 'PolicyOutsider', 'email': 'policy.outsider@example.com', 'password': 'Password123'
+    })
+    admin_headers = {'Authorization': f"Bearer {admin_signup.json()['token']}"}
+    member_headers = {'Authorization': f"Bearer {member_signup.json()['token']}"}
+    invitee_id = invitee_signup.json()['user']['id']
+    outsider_id = outsider_signup.json()['user']['id']
+
+    created = client.post('/api/chats', headers=owner_login, json={
+        'title': 'Policy permissions room', 'category': 'Testing', 'invite_policy': 'creator'
+    })
+    assert created.status_code == 201
+    chat_id = created.json()['id']
+
+    # Members cannot invite while the room is creator-only.
+    assert client.post(f'/api/chats/{chat_id}/join', headers=admin_headers).status_code == 200
+    assert client.post(f'/api/chats/{chat_id}/join', headers=member_headers).status_code == 200
+    assert client.get(f'/api/chats/{chat_id}/inviteable-users', headers=admin_headers).status_code == 403
+    assert client.post(f'/api/chats/{chat_id}/invites', headers=admin_headers, json={'user_id': invitee_id}).status_code == 403
+
+    # Only the creator can change policy or appoint admins.
+    assert client.patch(f'/api/chats/{chat_id}/invite-policy', headers=admin_headers, json={'invite_policy': 'admins'}).status_code == 403
+    assert client.patch(f'/api/chats/{chat_id}/members/{admin_signup.json()["user"]["id"]}/role', headers=admin_headers, json={'role': 'admin'}).status_code == 403
+    assert client.patch(f'/api/chats/{chat_id}/invite-policy', headers=owner_login, json={'invite_policy': 'admins'}).status_code == 200
+
+    # A regular member remains unable to invite; an appointed admin can.
+    assert client.post(f'/api/chats/{chat_id}/invites', headers=admin_headers, json={'user_id': invitee_id}).status_code == 403
+    assert client.patch(f'/api/chats/{chat_id}/members/{admin_signup.json()["user"]["id"]}/role', headers=owner_login, json={'role': 'admin'}).status_code == 200
+    invite_response = client.post(f'/api/chats/{chat_id}/invites', headers=admin_headers, json={'user_id': invitee_id})
+    assert invite_response.status_code == 201 and invite_response.json()['invited'] is True
+    assert any(m['id'] == invitee_id for m in client.get(f'/api/chats/{chat_id}', headers=owner_login).json()['members'])
+    assert client.get(f'/api/chats/{chat_id}/inviteable-users', headers=admin_headers).status_code == 200
+
+    # With members policy, any current member is permitted to invite.
+    assert client.patch(f'/api/chats/{chat_id}/invite-policy', headers=owner_login, json={'invite_policy': 'members'}).status_code == 200
+    assert client.post(f'/api/chats/{chat_id}/invites', headers=member_headers, json={'user_id': outsider_id}).status_code == 201
+    assert client.post(f'/api/chats/{chat_id}/invites', headers=member_headers, json={'user_id': outsider_id}).status_code == 409
+
+    # A private one-to-one thread can never be expanded into a group.
+    direct = client.post('/api/direct-chats', headers=owner_login, json={'target_user_id': outsider_id})
+    assert direct.status_code == 201
+    direct_id = direct.json()['id']
+    assert client.post(f'/api/chats/{direct_id}/invites', headers=owner_login, json={'user_id': invitee_id}).status_code == 400
+    assert client.patch(f'/api/chats/{direct_id}/invite-policy', headers=owner_login, json={'invite_policy': 'members'}).status_code == 400
+
+
+def test_chat_creation_returns_owner_and_invitation_metadata(client):
+    headers = auth_headers(client)
+    created = client.post('/api/chats', headers=headers, json={
+        'title': 'Admin controlled', 'category': 'Testing', 'invite_policy': 'admins'
+    })
+    assert created.status_code == 201
+    details = client.get(f"/api/chats/{created.json()['id']}", headers=headers).json()
+    assert details['is_owner'] is True
+    assert details['member_role'] == 'creator'
+    assert details['can_invite'] is True
+    assert details['can_manage_invites'] is True
+    assert details['invite_policy'] == 'admins'
+    assert details['members'][0]['role'] == 'creator'

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#064eb8">
+  <meta name="description" content="E FUN — Fandom Forum community app">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css?v=4">
+  <title>E FUN — Fandom Forum</title>
+</head>
+<body data-theme="dark">
+  <div id="app" class="app-shell">
+    <main id="screen" class="screen" aria-live="polite">
+      <div class="loading-brand"><img src="/assets/efun-logo-white.png" alt="E FUN"><small>FANDOM FORUM</small></div>
+    </main>
+    <nav id="bottom-nav" class="bottom-nav hidden" aria-label="Main navigation">
+      <button class="nav-item active" data-tab="home"><span class="nav-icon">⌂</span><span>Home</span></button>
+      <button class="nav-item" data-tab="chats"><span class="nav-icon">▣</span><span>Chats</span></button>
+      <button class="nav-item create-nav" data-tab="create" aria-label="Create"><span class="create-circle">＋</span><span>Create</span></button>
+      <button class="nav-item" data-tab="forum"><span class="nav-icon">☷</span><span>Forums</span></button>
+      <button class="nav-item" data-tab="profile"><span class="nav-icon">♟</span><span>Profile</span></button>
+    </nav>
+  </div>
+  <div id="modal-root"></div>
+  <script src="/app.js?v=4" defer></script>
+</body>
+</html>

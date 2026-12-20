@@ -1,0 +1,10 @@
+{
+  "name": "E FUN — Fandom Forum",
+  "short_name": "E FUN",
+  "description": "A community space for fandoms, chats and discussions.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#101218",
+  "theme_color": "#064eb8",
+  "icons": [{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}

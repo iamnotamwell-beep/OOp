@@ -1,9 +1,3 @@
-"""One-click desktop launcher for the E FUN local web application.
-
-This file is packaged as a Windows executable by PyInstaller. It starts the
-FastAPI server on localhost and opens the default browser automatically.
-Close this console window (or press Ctrl+C) to stop the local server.
-"""
 from __future__ import annotations
 
 import json
@@ -20,9 +14,7 @@ from backend.main import app
 HOST = "127.0.0.1"
 PREFERRED_PORT = 8000
 
-
 def find_existing_port() -> int | None:
-    """Reuse a running E FUN instance instead of starting a second server."""
     for port in range(PREFERRED_PORT, PREFERRED_PORT + 21):
         try:
             with urllib.request.urlopen(f"http://{HOST}:{port}/api/health", timeout=0.25) as response:
@@ -33,9 +25,7 @@ def find_existing_port() -> int | None:
             continue
     return None
 
-
 def choose_port() -> int:
-    """Use the familiar port when free; otherwise choose a free local port."""
     for port in range(PREFERRED_PORT, PREFERRED_PORT + 21):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             try:
@@ -46,7 +36,6 @@ def choose_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((HOST, 0))
         return int(sock.getsockname()[1])
-
 
 def open_browser_when_ready(url: str) -> None:
     health_url = f"{url}/api/health"
@@ -61,7 +50,6 @@ def open_browser_when_ready(url: str) -> None:
             time.sleep(0.5)
     print("The server did not become ready in time. Open this address manually:")
     print(url)
-
 
 def main() -> None:
     existing_port = find_existing_port()
@@ -89,7 +77,6 @@ def main() -> None:
         access_log=False,
         lifespan="on",
     )
-
 
 if __name__ == "__main__":
     main()

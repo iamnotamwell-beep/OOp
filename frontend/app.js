@@ -3,7 +3,6 @@ const screen = document.getElementById('screen');
 const nav = document.getElementById('bottom-nav');
 const modalRoot = document.getElementById('modal-root');
 let token = '';
-let rememberSession = false;
 let themeMediaQuery = null;
 let me = null;
 let activeTab = 'home';
@@ -41,7 +40,7 @@ async function api(path, options={}) {
   return data;
 }
 function setSession(data, remember=false) {
-  token=data.token; me=data.user; rememberSession=remember;
+  token=data.token; me=data.user;
   if(remember){localStorage.setItem('efun_token',token);localStorage.setItem('efun_remember_session','1');}
   else {localStorage.removeItem('efun_token');localStorage.removeItem('efun_remember_session');}
   nav.classList.remove('hidden'); screen.classList.remove('auth-active','chat-active'); applyTheme(); renderTab('home');
@@ -105,7 +104,6 @@ function authView(mode='welcome', error='') {
   });
 }
 async function boot() {
-  // By default every fresh visit starts at the welcome/login screen. Session persistence is opt-in.
   const saved=localStorage.getItem('efun_token');
   if(localStorage.getItem('efun_remember_session')==='1' && saved){
     token=saved;
@@ -218,12 +216,6 @@ function bindChatActions() {
   document.querySelectorAll('[data-open-chat]').forEach(b=>b.onclick=()=>openChat(Number(b.dataset.openChat)));
   document.querySelectorAll('[data-chat-info]').forEach(b=>b.onclick=()=>openChatDetails(Number(b.dataset.chatInfo)));
   document.querySelectorAll('[data-delete-group-chat]').forEach(b=>b.onclick=()=>deleteGroupChat(Number(b.dataset.deleteGroupChat)));
-}
-async function refreshCurrentFeed() {
-  if(activeTab==='home') return renderHome();
-  if(activeTab==='forum') return renderForum();
-  if(activeTab==='chats') return renderChats();
-  if(activeTab==='profile') return renderProfile();
 }
 async function renderPosts(userId=null, title='Posts') {
   currentPostsUser=userId; currentPostsTitle=title;
@@ -354,9 +346,9 @@ async function openForumDetail(forumId) {
   document.querySelectorAll('[data-delete-forum-comment]').forEach(b=>b.onclick=async()=>{if(!confirm('Delete your comment and its nested replies?'))return;try{await api(`/forums/${forumId}/comments/${b.dataset.deleteForumComment}`,{method:'DELETE'});if(screen.querySelector('#home-forums'))await renderHome();else await renderForum(currentForumUser,currentForumTitle);await openForumDetail(forumId);}catch(e){showToast(e.message);}});
   document.getElementById('forum-reply-form').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;const body=form.elements.body.value;const parent_id=form.dataset.parentId?Number(form.dataset.parentId):null;try{await api(`/forums/${forumId}/comments`,{method:'POST',body:JSON.stringify({body,parent_id})});if(screen.querySelector('#home-forums'))await renderHome();else await renderForum(currentForumUser,currentForumTitle);await openForumDetail(forumId);}catch(err){showToast(err.message);}};
 }
-function renderCommentTree(comments,parentId,depth=0) {
-  const children=comments.filter(c=>(c.parent_id??null)===(parentId??null));
-  return children.map(c=>`<div class="thread-comment" style="--depth:${Math.min(depth,3)}"><div class="thread-comment-main">${avatar(c.avatar,c.username)}<div class="thread-comment-body"><b>${esc(c.username)}</b><p>${esc(c.body)}</p><small>${timeAgo(c.created_at)}</small><button class="text-action reply-action" data-reply-to="${c.id}" data-reply-name="${esc(c.username)}">Reply</button>${c.user_id===me.id?`<button class="text-action comment-delete" data-delete-forum-comment="${c.id}">Delete</button>`:''}</div></div>${renderCommentTree(comments,c.id,depth+1)}</div>`).join('');
+function renderCommentTree(comments,parentId=null,depth=0,tree=null) {
+  const index=tree||comments.reduce((groups,comment)=>{const parent=comment.parent_id??null;if(!groups.has(parent))groups.set(parent,[]);groups.get(parent).push(comment);return groups;},new Map());
+  return (index.get(parentId??null)||[]).map(c=>`<div class="thread-comment" style="--depth:${Math.min(depth,3)}"><div class="thread-comment-main">${avatar(c.avatar,c.username)}<div class="thread-comment-body"><b>${esc(c.username)}</b><p>${esc(c.body)}</p><small>${timeAgo(c.created_at)}</small><button class="text-action reply-action" data-reply-to="${c.id}" data-reply-name="${esc(c.username)}">Reply</button>${c.user_id===me.id?`<button class="text-action comment-delete" data-delete-forum-comment="${c.id}">Delete</button>`:''}</div></div>${renderCommentTree(comments,c.id,depth+1,index)}</div>`).join('');
 }
 function openCreateModal(type='chooser') {
   if(type==='chooser'){
@@ -369,7 +361,7 @@ function openCreateModal(type='chooser') {
   const createImage=document.getElementById('create-image');
   createImage?.addEventListener('change',()=>{const preview=document.getElementById('upload-preview');const file=createImage.files?.[0];if(!preview)return;preview.innerHTML='';if(file){if(!file.type.startsWith('image/')){showToast('Please choose an image file');createImage.value='';return;}const img=document.createElement('img');img.src=URL.createObjectURL(file);img.onload=()=>URL.revokeObjectURL(img.src);img.alt='Selected image preview';preview.appendChild(img);}});
   document.getElementById('create-form').onsubmit=async e=>{
-    e.preventDefault(); const form=e.currentTarget; const submit=form.querySelector('button[type="submit"],button:not([type])'); const errorBox=document.getElementById('create-error');
+    e.preventDefault(); const form=e.currentTarget; const submit=form.querySelector('button[type="submit"],button:not([type])');
     if(submit){submit.disabled=true;submit.textContent='Uploading…';}
     const formData=new FormData(form);const payload=Object.fromEntries(formData.entries());const imageFile=formData.get('image_file');delete payload.image_file;
     try {
@@ -435,7 +427,7 @@ async function openPublicProfile(userId){
     const [posts,forums]=profile.restricted?[[],[]]:await Promise.all([api(`/posts?user_id=${userId}&limit=4`),api(`/forums?user_id=${userId}`)]);
     const relationship=profile.friend_status;
     const friendButton=profile.is_self?'':relationship==='friends'?'<button class="outline-btn" id="friend-remove">Remove friend</button>':relationship==='incoming'?'<button class="primary-btn" id="friend-accept">Accept friend request</button>':relationship==='outgoing'?'<button class="outline-btn" disabled>Request sent</button>':'<button class="primary-btn" id="friend-add">＋ Add friend</button>';
-    const messageButton=profile.is_self?'':'<button class="outline-btn" id="profile-message">Message</button>'; 
+    const messageButton=profile.is_self?'':'<button class="outline-btn" id="profile-message">Message</button>';
     showModal(profile.is_self?'Your profile':`${esc(profile.username)}'s profile`, `<div class="public-profile"><div class="public-profile-head">${avatar(profile.avatar,profile.username,'public-profile-avatar')}<div><h3>${esc(profile.username)}</h3><p>${esc(profile.bio||'No bio yet.')}</p></div></div><div class="profile-stats public-stats"><div><b>${profile.posts_count}</b><span>Posts</span></div><div><b>${profile.forums_count}</b><span>Discussions</span></div><div><b>${profile.friends_count}</b><span>Friends</span></div></div><div class="public-profile-actions">${friendButton}${messageButton}<button class="outline-btn" id="public-posts">View posts</button></div><div class="modal-section-title">Recent posts</div>${profile.restricted?'<div class="empty-state">This member keeps their profile private. Send a friend request to see their posts and discussions.</div>':`${posts.map(p=>`<button class="public-list-item" data-public-post="${p.id}"><b>${esc(p.title)}</b><small>${esc(p.category)} · ${p.likes} likes</small></button>`).join('')||'<div class="empty-state">No public posts yet.</div>'}<div class="modal-section-title">Recent discussions</div>${forums.slice(0,4).map(f=>`<button class="public-list-item" data-public-forum="${f.id}"><b>f/${esc(f.category)}</b><small>${esc(f.body)}</small></button>`).join('')||'<div class="empty-state">No discussions yet.</div>'}`}</div>`);
     document.getElementById('friend-add')?.addEventListener('click',async()=>{try{const r=await api(`/friends/${userId}/request`,{method:'POST'});showToast(r.status==='friends'?'You are now friends':'Friend request sent');openPublicProfile(userId);}catch(e){showToast(e.message);}});
     document.getElementById('friend-accept')?.addEventListener('click',async()=>{await api(`/friends/${userId}/accept`,{method:'POST'});showToast('Friend request accepted');openPublicProfile(userId);});
@@ -522,7 +514,7 @@ function activateBombMode() {
   bombModeCleanup=cleanup;
   document.addEventListener('click',detonate,true);
   document.addEventListener('keydown',cancel);
-} 
+}
 
 function showInfoModal(title,body){showModal(title,`<p class="info-copy">${esc(body)}</p><button class="primary-btn" style="width:100%" onclick="closeModal()">Got it</button>`);}
 function showToast(message) { const t=document.createElement('div');t.textContent=message;t.className='toast';document.body.appendChild(t);setTimeout(()=>t.remove(),2600); }

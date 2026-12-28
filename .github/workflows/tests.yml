@@ -20,8 +20,12 @@ jobs:
         with:
           node-version: '22'
       - name: Install Python dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements-dev.txt
       - name: Check JavaScript syntax
         run: node --check frontend/app.js
       - name: Run automated API tests
-        run: python -m pytest -q
+        run: python -m coverage run --source=backend -m pytest -q
+      - name: Enforce backend coverage
+        run: python -m coverage report --fail-under=85
+      - name: Compile Python sources
+        run: python -m compileall -q backend launcher.py tests

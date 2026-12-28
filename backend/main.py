@@ -9,18 +9,14 @@ import re
 import secrets
 import sqlite3
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-
-# In a PyInstaller build, frontend assets are unpacked into sys._MEIPASS while
-# mutable data must live outside that temporary directory. In source mode the
-# project keeps its original ./data and ./frontend/uploads layout.
 BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 FRONTEND_DIR = BASE_DIR / "frontend"
 if getattr(sys, "frozen", False):
@@ -36,29 +32,23 @@ DEMO_PASSWORD = "Efun2026!"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf", ".txt", ".zip", ".mp3", ".ogg", ".wav", ".mp4", ".webm"}
 
-
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
-
 def iso(dt: Optional[datetime] = None) -> str:
     return (dt or utc_now()).isoformat()
-
 
 def password_digest(password: str, salt: Optional[bytes] = None) -> tuple[str, str]:
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 180_000)
     return salt.hex(), digest.hex()
 
-
 def verify_password(password: str, salt_hex: str, digest_hex: str) -> bool:
     _, candidate = password_digest(password, bytes.fromhex(salt_hex))
     return hmac.compare_digest(candidate, digest_hex)
 
-
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -192,22 +182,18 @@ CREATE TABLE IF NOT EXISTS news (
 );
 """
 
-
 class AuthInput(BaseModel):
     email: str = Field(min_length=5, max_length=160)
     password: str = Field(min_length=8, max_length=128)
-
 
 class RegisterInput(AuthInput):
     username: str = Field(min_length=2, max_length=32)
     bio: str = Field(default="", max_length=240)
 
-
 class ProfileUpdate(BaseModel):
     username: Optional[str] = Field(default=None, min_length=2, max_length=32)
     email: Optional[str] = Field(default=None, min_length=5, max_length=160)
     bio: Optional[str] = Field(default=None, max_length=240)
-
 
 class PostInput(BaseModel):
     title: str = Field(min_length=3, max_length=100)
@@ -215,16 +201,13 @@ class PostInput(BaseModel):
     category: str = Field(default="Art", min_length=1, max_length=32)
     image: str = Field(default="", max_length=240)
 
-
 class ForumInput(BaseModel):
     body: str = Field(min_length=5, max_length=2000)
     category: str = Field(default="Information", min_length=1, max_length=32)
 
-
 class ForumCommentInput(BaseModel):
     body: str = Field(min_length=1, max_length=1000)
     parent_id: Optional[int] = None
-
 
 class ChatInput(BaseModel):
     title: str = Field(min_length=3, max_length=80)
@@ -233,30 +216,23 @@ class ChatInput(BaseModel):
     cover: str = Field(default="/assets/community-cover.jpg", max_length=240)
     invite_policy: str = Field(default="creator", pattern="^(creator|admins|members)$")
 
-
 class ChatInvitePolicyInput(BaseModel):
     invite_policy: str = Field(pattern="^(creator|admins|members)$")
-
 
 class ChatInviteInput(BaseModel):
     user_id: int = Field(gt=0)
 
-
 class ChatMemberRoleInput(BaseModel):
     role: str = Field(pattern="^(admin|member)$")
-
 
 class MessageInput(BaseModel):
     body: str = Field(min_length=1, max_length=2000)
 
-
 class DirectChatInput(BaseModel):
     target_user_id: int = Field(gt=0)
 
-
 class CommentInput(BaseModel):
     body: str = Field(min_length=1, max_length=1000)
-
 
 class SettingsInput(BaseModel):
     theme: str = Field(default="dark", pattern="^(dark|light|system)$")
@@ -265,11 +241,27 @@ class SettingsInput(BaseModel):
     allow_messages: bool = True
     profile_visibility: str = Field(default="public", pattern="^(public|members|private)$")
 
-
-def create_app(db_path: str | Path | None = None) -> FastAPI:
+def create_app(db_path: str | Path | None = None, upload_dir: str | Path | None = None) -> FastAPI:
     database = Path(db_path or DEFAULT_DB)
+    uploads_dir = Path(upload_dir or UPLOAD_DIR)
     database.parent.mkdir(parents=True, exist_ok=True)
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def connect() -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(database, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 10000")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -278,17 +270,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     app = FastAPI(
         title="E FUN API",
-        version="2.3.0",
+        version="2.4.0",
         description="API for the E FUN fandom social application, including ownership controls and role-based group invitations.",
         lifespan=lifespan,
     )
     app.state.db_path = database
-
-    def connect() -> sqlite3.Connection:
-        conn = sqlite3.connect(database, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        return conn
+    app.state.upload_dir = uploads_dir
 
     def ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
         columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -307,8 +294,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     def initialise() -> None:
         with connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
-            # Lightweight migrations for databases created by the previous prototype.
             ensure_column(conn, "users", "settings_json", "TEXT NOT NULL DEFAULT '{}'")
             ensure_column(conn, "chats", "category", "TEXT NOT NULL DEFAULT 'Community'")
             ensure_column(conn, "chats", "created_by", "INTEGER REFERENCES users(id) ON DELETE SET NULL")
@@ -324,6 +311,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             ensure_column(conn, "messages", "attachment_url", "TEXT NOT NULL DEFAULT ''")
             ensure_column(conn, "messages", "attachment_name", "TEXT NOT NULL DEFAULT ''")
             ensure_column(conn, "messages", "attachment_type", "TEXT NOT NULL DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_posts_created ON posts(created_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_posts_user_created ON posts(user_id, created_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_comments_post_created ON comments(post_id, created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_forums_created ON forums(created_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_forums_user_created ON forums(user_id, created_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_forum_comments_forum_created ON forum_comments(forum_id, created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_members_user ON chat_members(user_id, chat_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id, id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, read_at, created_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_friendships_addressee_status ON friendships(addressee_id, status)")
 
             demo_row = conn.execute("SELECT id FROM users WHERE email=?", (DEMO_EMAIL,)).fetchone()
             if demo_row:
@@ -334,7 +333,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     "INSERT INTO users(username,email,password_salt,password_hash,bio,avatar,created_at) VALUES(?,?,?,?,?,?,?)",
                     ("GrechKaFanVOCA#1", DEMO_EMAIL, demo_salt, demo_digest, "Fan • artist • community member", "/assets/avatar-demo.jpg", iso()),
                 ).lastrowid)
-            # Ensure demo account stays usable even when the file is opened on a clean machine.
             demo = conn.execute("SELECT id FROM users WHERE id=?", (demo_id,)).fetchone()
             if demo and conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 0:
                 sample_users = [
@@ -439,7 +437,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 for chat_id, names in zip(chat_ids, chat_memberships):
                     for index, name in enumerate(names):
                         conn.execute("INSERT OR IGNORE INTO chat_members(chat_id,user_id,joined_at,is_online) VALUES(?,?,?,?)", (chat_id, user_ids[name], iso(), 1 if index % 2 == 0 else 0))
-                # The demo account is deliberately already a member of the first and last sample chats.
                 sample_messages = [
                     (chat_ids[0], user_ids["Eley"], "Welcome! We are talking about the newest episode today."),
                     (chat_ids[0], user_ids["Pavel"], "The last scene had so many details."),
@@ -465,7 +462,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     "INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",
                     (demo_id, "Welcome to E FUN!", "Your fandom community is ready. Explore the feed, join a chat or start a discussion.", iso()),
                 )
-            # Backfill demo community data when an older local database is reused.
             seed_defaults = [
                 ("Pavel", "pavel@seed.efun.local", "/assets/avatar-demo.jpg", "Anime and manga fan"),
                 ("ZIN", "zin@seed.efun.local", "/assets/avatar-demo.jpg", "Manga reader"),
@@ -507,8 +503,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     ("Creator spotlight", "Meet community artists and discover their latest works.", "/assets/post-demon.jpg", "Creators"),
                 ]:
                     conn.execute("INSERT INTO news(title,excerpt,image,category,created_at) VALUES(?,?,?,?,?)", (title, excerpt, image, category, iso()))
-
-            # A one-time expansion adds believable demo activity even when an existing v2 database is reused.
             if not conn.execute("SELECT 1 FROM seed_markers WHERE marker='social-demo-expansion-1'").fetchone():
                 extra_posts = [
                     ("Eley", "Anime", "A quiet frame from the last episode", "The background art in this scene deserves more attention.", "/assets/chat-eva-cover.jpg"),
@@ -564,15 +558,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         conn.execute("INSERT OR IGNORE INTO chat_members(chat_id,user_id,joined_at,is_online) VALUES(?,?,?,?)", (cid, seed_ids[member_name], iso(), 1 if member_index % 2 == 0 else 0))
                     for msg_index, (sender, body_text) in enumerate([(admin, "Welcome to the room!"), ("Eley", "Glad to be here."), ("GrechKaFanVOCA#1", "Let's get the conversation started.")]):
                         conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at) VALUES(?,?,?,?)", (cid, seed_ids[sender], body_text, iso(utc_now()-timedelta(minutes=(3-msg_index)*8))))
-
-                # Seed a small social graph for a useful first-run demonstration.
                 for friend_name in ["Pavel", "Mizuki Akiyama"]:
                     conn.execute("INSERT OR IGNORE INTO friendships(requester_id,addressee_id,status,created_at,updated_at) VALUES(?,?, 'accepted', ?, ?)", (demo_id, seed_ids[friend_name], iso(), iso()))
                 conn.execute("INSERT OR IGNORE INTO friendships(requester_id,addressee_id,status,created_at,updated_at) VALUES(?,?, 'pending', ?, ?)", (seed_ids["Q"], demo_id, iso(), iso()))
                 conn.execute("INSERT OR IGNORE INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)", (demo_id, "New community activity", "Q sent you a friend request. Open your friends list to respond.", iso()))
                 conn.execute("INSERT INTO seed_markers(marker,created_at) VALUES('social-demo-expansion-1',?)", (iso(),))
-
-            # Seed two one-to-one conversations once, separately from public group rooms.
             if not conn.execute("SELECT 1 FROM seed_markers WHERE marker='direct-message-demo-1'").fetchone():
                 demo_user_id = int(conn.execute("SELECT id FROM users WHERE email=?", (DEMO_EMAIL,)).fetchone()["id"])
                 pavel_row = conn.execute("SELECT id,username,avatar FROM users WHERE username='Pavel'").fetchone()
@@ -595,13 +585,9 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                         greeting = "Hey! Glad we can message here." if target["username"] == "Pavel" else "Hi! I wanted to share a new illustration with you."
                         conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at) VALUES(?,?,?,?)", (direct_id, int(target["id"]), greeting, iso()))
                 conn.execute("INSERT INTO seed_markers(marker,created_at) VALUES('direct-message-demo-1',?)", (iso(),))
-
-            # Synchronise cached chat counts with membership records.
             conn.execute("UPDATE chats SET participants=(SELECT COUNT(*) FROM chat_members m WHERE m.chat_id=chats.id) WHERE EXISTS(SELECT 1 FROM chat_members m WHERE m.chat_id=chats.id)")
             conn.execute("UPDATE chats SET online_count=(SELECT COUNT(*) FROM chat_members m WHERE m.chat_id=chats.id AND m.is_online=1) WHERE EXISTS(SELECT 1 FROM chat_members m WHERE m.chat_id=chats.id)")
-            # Restore owner roles for chat memberships created before role-based invitations.
             conn.execute("UPDATE chat_members SET role='creator' WHERE chat_id IN (SELECT id FROM chats WHERE created_by=chat_members.user_id)")
-            conn.commit()
 
     def get_user_from_token(authorization: Optional[str]) -> sqlite3.Row:
         if not authorization or not authorization.lower().startswith("bearer "):
@@ -718,7 +704,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                     "INSERT INTO users(username,email,password_salt,password_hash,bio,avatar,created_at) VALUES(?,?,?,?,?,?,?)",
                     (username, email, salt, digest, data.bio.strip(), "/assets/avatar-placeholder.svg", iso()),
                 ).lastrowid
-                conn.commit()
         except sqlite3.IntegrityError:
             raise HTTPException(409, "Username or email is already registered")
         token = issue_session(int(uid))
@@ -755,7 +740,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         try:
             with connect() as conn:
                 conn.execute("UPDATE users SET username=?,email=?,bio=? WHERE id=?", (username, email, bio, user["id"]))
-                conn.commit()
                 updated = conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
         except sqlite3.IntegrityError:
             raise HTTPException(409, "This username or email is already used")
@@ -772,11 +756,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if not content:
             raise HTTPException(400, "Empty file")
         filename = f"avatar-{user['id']}-{secrets.token_hex(8)}{ext}"
-        (UPLOAD_DIR / filename).write_bytes(content)
+        (uploads_dir / filename).write_bytes(content)
         avatar_url = f"/uploads/{filename}"
         with connect() as conn:
             conn.execute("UPDATE users SET avatar=? WHERE id=?", (avatar_url, user["id"]))
-            conn.commit()
             updated = conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
         return user_payload(updated)
 
@@ -791,7 +774,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         salt, digest = password_digest(new)
         with connect() as conn:
             conn.execute("UPDATE users SET password_salt=?,password_hash=? WHERE id=?", (salt, digest, user["id"]))
-            conn.commit()
         return {"ok": True}
 
     @app.get("/api/settings")
@@ -809,7 +791,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             conn.execute("UPDATE users SET settings_json=? WHERE id=?", (json.dumps(payload), user["id"]))
             conn.execute("UPDATE chat_members SET is_online=? WHERE user_id=?", (1 if payload["online_status"] else 0, user["id"]))
             conn.execute("UPDATE chats SET online_count=(SELECT COUNT(*) FROM chat_members m WHERE m.chat_id=chats.id AND m.is_online=1)")
-            conn.commit()
         return payload
 
     @app.get("/api/blocks")
@@ -826,14 +807,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if not conn.execute("SELECT id FROM users WHERE id=?", (blocked_user_id,)).fetchone():
                 raise HTTPException(404, "User not found")
             conn.execute("INSERT OR IGNORE INTO user_blocks(user_id,blocked_user_id,created_at) VALUES(?,?,?)", (user["id"], blocked_user_id, iso()))
-            conn.commit()
         return {"blocked": True}
 
     @app.delete("/api/blocks/{blocked_user_id}")
     def unblock_user(blocked_user_id: int, user: sqlite3.Row = Depends(current_user)) -> dict:
         with connect() as conn:
             conn.execute("DELETE FROM user_blocks WHERE user_id=? AND blocked_user_id=?", (user["id"], blocked_user_id))
-            conn.commit()
         return {"blocked": False}
 
     @app.get("/api/members")
@@ -902,13 +881,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if status == "incoming":
                 conn.execute("UPDATE friendships SET status='accepted',updated_at=? WHERE requester_id=? AND addressee_id=?", (iso(), target_user_id, user["id"]))
                 add_notification(conn, target_user_id, "Friend request accepted", f"{user['username']} accepted your friend request.")
-                conn.commit()
                 return {"status": "friends"}
             if status == "outgoing":
                 return {"status": "outgoing"}
             conn.execute("INSERT INTO friendships(requester_id,addressee_id,status,created_at,updated_at) VALUES(?,?, 'pending', ?, ?)", (user["id"], target_user_id, iso(), iso()))
             add_notification(conn, target_user_id, "New friend request", f"{user['username']} wants to be your friend.")
-            conn.commit()
         return {"status": "outgoing"}
 
     @app.post("/api/friends/{requester_user_id}/accept")
@@ -918,14 +895,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if not cursor.rowcount:
                 raise HTTPException(404, "Friend request not found")
             add_notification(conn, requester_user_id, "Friend request accepted", f"{user['username']} accepted your friend request.")
-            conn.commit()
         return {"status": "friends"}
 
     @app.delete("/api/friends/{target_user_id}")
     def remove_friend(target_user_id: int, user: sqlite3.Row = Depends(current_user)) -> dict:
         with connect() as conn:
             conn.execute("DELETE FROM friendships WHERE (requester_id=? AND addressee_id=?) OR (requester_id=? AND addressee_id=?)", (user["id"], target_user_id, target_user_id, user["id"]))
-            conn.commit()
         return {"status": "none"}
 
     @app.post("/api/media/upload", status_code=201)
@@ -943,7 +918,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if not mime.startswith("image/"):
             raise HTTPException(415, "The uploaded file is not an image")
         filename = f"media-{user['id']}-{secrets.token_hex(10)}{ext}"
-        (UPLOAD_DIR / filename).write_bytes(content)
+        (uploads_dir / filename).write_bytes(content)
         return {"url": f"/uploads/{filename}", "name": original_name, "content_type": mime}
 
     @app.get("/api/news")
@@ -979,7 +954,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def create_post(data: PostInput, user: sqlite3.Row = Depends(current_user)) -> dict:
         with connect() as conn:
             pid = conn.execute("INSERT INTO posts(user_id,category,title,body,image,created_at) VALUES(?,?,?,?,?,?)", (user["id"], data.category.strip(), data.title.strip(), data.body.strip(), data.image.strip(), iso())).lastrowid
-            conn.commit()
         return {"id": pid, "message": "Post created"}
 
     @app.delete("/api/posts/{post_id}")
@@ -991,7 +965,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if int(post["user_id"]) != int(user["id"]):
                 raise HTTPException(403, "You can delete only your own posts")
             conn.execute("DELETE FROM posts WHERE id=?", (post_id,))
-            conn.commit()
         return {"deleted": True, "id": post_id}
 
     @app.post("/api/posts/{post_id}/like")
@@ -1007,7 +980,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 conn.execute("INSERT INTO post_likes(post_id,user_id) VALUES(?,?)", (post_id, user["id"]))
                 liked = True
             count = conn.execute("SELECT COUNT(*) FROM post_likes WHERE post_id=?", (post_id,)).fetchone()[0]
-            conn.commit()
         return {"liked": liked, "likes": count}
 
     @app.get("/api/posts/{post_id}/comments")
@@ -1027,7 +999,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             cid = conn.execute("INSERT INTO comments(post_id,user_id,body,created_at) VALUES(?,?,?,?)", (post_id, user["id"], data.body.strip(), iso())).lastrowid
             if post["user_id"] != user["id"]:
                 add_notification(conn, post["user_id"], "New comment on your post", f"{user['username']} commented on “{post['title']}”.")
-            conn.commit()
         return {"id": cid, "message": "Comment added"}
 
     @app.delete("/api/posts/{post_id}/comments/{comment_id}")
@@ -1039,7 +1010,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if int(comment["user_id"]) != int(user["id"]):
                 raise HTTPException(403, "You can delete only your own comments")
             conn.execute("DELETE FROM comments WHERE id=?", (comment_id,))
-            conn.commit()
         return {"deleted": True, "id": comment_id}
 
     @app.get("/api/forums")
@@ -1073,7 +1043,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def create_forum(data: ForumInput, user: sqlite3.Row = Depends(current_user)) -> dict:
         with connect() as conn:
             fid = conn.execute("INSERT INTO forums(user_id,category,body,created_at) VALUES(?,?,?,?)", (user["id"], data.category.strip(), data.body.strip(), iso())).lastrowid
-            conn.commit()
         return {"id": fid, "message": "Discussion created"}
 
     @app.delete("/api/forums/{forum_id}")
@@ -1085,7 +1054,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if int(forum["user_id"]) != int(user["id"]):
                 raise HTTPException(403, "You can delete only your own discussions")
             conn.execute("DELETE FROM forums WHERE id=?", (forum_id,))
-            conn.commit()
         return {"deleted": True, "id": forum_id}
 
     @app.get("/api/forums/{forum_id}")
@@ -1113,7 +1081,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 conn.execute("INSERT INTO forum_likes(forum_id,user_id) VALUES(?,?)", (forum_id, user["id"]))
                 liked = True
             count = conn.execute("SELECT COUNT(*) FROM forum_likes WHERE forum_id=?", (forum_id,)).fetchone()[0]
-            conn.commit()
         return {"liked": liked, "likes": count}
 
     @app.get("/api/forums/{forum_id}/comments")
@@ -1135,7 +1102,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             cid = conn.execute("INSERT INTO forum_comments(forum_id,user_id,parent_id,body,created_at) VALUES(?,?,?,?,?)", (forum_id, user["id"], data.parent_id, data.body.strip(), iso())).lastrowid
             if forum["user_id"] != user["id"]:
                 add_notification(conn, forum["user_id"], "New reply in your discussion", f"{user['username']} replied in f/{forum['category']}.")
-            conn.commit()
         return {"id": cid, "message": "Reply added"}
 
     @app.delete("/api/forums/{forum_id}/comments/{comment_id}")
@@ -1147,7 +1113,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if int(comment["user_id"]) != int(user["id"]):
                 raise HTTPException(403, "You can delete only your own comments")
             conn.execute("DELETE FROM forum_comments WHERE id=?", (comment_id,))
-            conn.commit()
         return {"deleted": True, "id": comment_id}
 
     @app.get("/api/chats")
@@ -1168,7 +1133,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             chat_id = conn.execute("INSERT INTO chats(title,description,cover,admin,participants,online_count,online,category,created_by,invite_policy) VALUES(?,?,?,?,1,?,1,?,?,?)", (data.title.strip(), data.description.strip(), data.cover.strip(), user["username"], is_online, data.category.strip(), user["id"], data.invite_policy)).lastrowid
             conn.execute("INSERT INTO chat_members(chat_id,user_id,joined_at,is_online,role) VALUES(?,?,?,?, 'creator')", (chat_id, user["id"], iso(), is_online))
             conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at,is_system) VALUES(?,?,?,?,1)", (chat_id, user["id"], f"{user['username']} created the chat", iso()))
-            conn.commit()
         return {"id": chat_id, "message": "Chat created"}
 
     @app.delete("/api/chats/{chat_id}")
@@ -1180,7 +1144,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if chat["created_by"] is None or int(chat["created_by"]) != int(user["id"]):
                 raise HTTPException(403, "Only the chat creator can delete this chat")
             conn.execute("DELETE FROM chats WHERE id=?", (chat_id,))
-            conn.commit()
         return {"deleted": True, "id": chat_id}
 
     @app.delete("/api/chats/{chat_id}/membership")
@@ -1195,7 +1158,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             conn.execute("DELETE FROM chat_members WHERE chat_id=? AND user_id=?", (chat_id, user["id"]))
             conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at,is_system) VALUES(?,?,?,?,1)", (chat_id, user["id"], f"{user['username']} left the chat", iso()))
             conn.execute("UPDATE chats SET participants=(SELECT COUNT(*) FROM chat_members WHERE chat_id=?),online_count=(SELECT COUNT(*) FROM chat_members WHERE chat_id=? AND is_online=1) WHERE id=?", (chat_id, chat_id, chat_id))
-            conn.commit()
         return {"left": True, "id": chat_id}
 
     @app.post("/api/direct-chats", status_code=201)
@@ -1234,7 +1196,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 add_notification(conn, target_id, "New private conversation", f"{user['username']} started a conversation with you.")
             else:
                 conn.execute("UPDATE chats SET participants=(SELECT COUNT(*) FROM chat_members WHERE chat_id=?),online_count=(SELECT COUNT(*) FROM chat_members WHERE chat_id=? AND is_online=1) WHERE id=?", (chat_id, chat_id, chat_id))
-            conn.commit()
             result = chat_payload(conn, ensure_chat_exists(conn, int(chat_id)), int(user["id"]))
         result["created"] = created
         return result
@@ -1259,7 +1220,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if chat["created_by"] is None or int(chat["created_by"]) != int(user["id"]):
                 raise HTTPException(403, "Only the chat creator can change invitation permissions")
             conn.execute("UPDATE chats SET invite_policy=? WHERE id=?", (data.invite_policy, chat_id))
-            conn.commit()
         return {"updated": True, "invite_policy": data.invite_policy}
 
     @app.get("/api/chats/{chat_id}/inviteable-users")
@@ -1315,7 +1275,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             conn.execute("UPDATE chats SET participants=(SELECT COUNT(*) FROM chat_members WHERE chat_id=?),online_count=(SELECT COUNT(*) FROM chat_members WHERE chat_id=? AND is_online=1) WHERE id=?", (chat_id, chat_id, chat_id))
             conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at,is_system) VALUES(?,?,?,?,1)", (chat_id, user["id"], f"{user['username']} invited {target['username']} to the chat", iso()))
             add_notification(conn, data.user_id, "Chat invitation", f"{user['username']} added you to {chat['title']}.")
-            conn.commit()
         return {"invited": True, "user_id": data.user_id, "username": target["username"]}
 
     @app.patch("/api/chats/{chat_id}/members/{target_user_id}/role")
@@ -1332,7 +1291,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if not member:
                 raise HTTPException(404, "Chat participant not found")
             conn.execute("UPDATE chat_members SET role=? WHERE chat_id=? AND user_id=?", (data.role, chat_id, target_user_id))
-            conn.commit()
         return {"updated": True, "user_id": target_user_id, "role": data.role}
 
     @app.post("/api/chats/{chat_id}/join")
@@ -1351,7 +1309,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 conn.execute("UPDATE chats SET participants=(SELECT COUNT(*) FROM chat_members WHERE chat_id=?),online_count=(SELECT COUNT(*) FROM chat_members WHERE chat_id=? AND is_online=1) WHERE id=?", (chat_id, chat_id, chat_id))
                 conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at,is_system) VALUES(?,?,?,?,1)", (chat_id, user["id"], f"{user['username']} joined the chat", iso()))
                 add_notification(conn, user["id"], "You joined a chat", f"Welcome to {chat['title']}!")
-            conn.commit()
         return {"joined": True, "already_member": not bool(inserted.rowcount)}
 
     @app.get("/api/chats/{chat_id}/messages")
@@ -1371,7 +1328,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             if not member:
                 raise HTTPException(403, "Join this chat before sending messages")
             mid = conn.execute("INSERT INTO messages(chat_id,user_id,body,created_at) VALUES(?,?,?,?)", (chat_id, user["id"], data.body.strip(), iso())).lastrowid
-            conn.commit()
         return {"id": mid, "message": "Message sent"}
 
     @app.post("/api/chats/{chat_id}/attachments", status_code=201)
@@ -1386,18 +1342,22 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if len(content) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "Files must be 10 MB or smaller")
         mime = file.content_type or mimetypes.guess_type(original_name)[0] or "application/octet-stream"
-        filename = f"chat-{chat_id}-{secrets.token_hex(10)}{ext}"
-        (UPLOAD_DIR / filename).write_bytes(content)
-        attachment_url = f"/uploads/{filename}"
         with connect() as conn:
             ensure_chat_exists(conn, chat_id)
             if not conn.execute("SELECT 1 FROM chat_members WHERE chat_id=? AND user_id=?", (chat_id, user["id"])).fetchone():
                 raise HTTPException(403, "Join this chat before sending files")
-            mid = conn.execute(
-                "INSERT INTO messages(chat_id,user_id,body,created_at,attachment_url,attachment_name,attachment_type) VALUES(?,?,?,?,?,?,?)",
-                (chat_id, user["id"], caption.strip(), iso(), attachment_url, original_name[:180], mime),
-            ).lastrowid
-            conn.commit()
+            filename = f"chat-{chat_id}-{secrets.token_hex(10)}{ext}"
+            file_path = uploads_dir / filename
+            file_path.write_bytes(content)
+            attachment_url = f"/uploads/{filename}"
+            try:
+                mid = conn.execute(
+                    "INSERT INTO messages(chat_id,user_id,body,created_at,attachment_url,attachment_name,attachment_type) VALUES(?,?,?,?,?,?,?)",
+                    (chat_id, user["id"], caption.strip(), iso(), attachment_url, original_name[:180], mime),
+                ).lastrowid
+            except Exception:
+                file_path.unlink(missing_ok=True)
+                raise
         return {"id": mid, "message": "Attachment sent", "attachment_url": attachment_url}
 
     @app.get("/api/notifications")
@@ -1416,14 +1376,12 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def read_all_notifications(user: sqlite3.Row = Depends(current_user)) -> dict:
         with connect() as conn:
             conn.execute("UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL", (iso(), user["id"]))
-            conn.commit()
         return {"ok": True}
 
     @app.post("/api/notifications/{notification_id}/read")
     def read_notification(notification_id: int, user: sqlite3.Row = Depends(current_user)) -> dict:
         with connect() as conn:
             conn.execute("UPDATE notifications SET read_at=? WHERE id=? AND user_id=?", (iso(), notification_id, user["id"]))
-            conn.commit()
         return {"ok": True}
 
     @app.get("/api/search")
@@ -1437,9 +1395,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return {"posts": [dict(r) for r in posts], "forums": [dict(r) for r in forums], "chats": [dict(r) for r in chats], "people": [dict(r) for r in people]}
 
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
-    app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+    app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
     app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
     return app
-
 
 app = create_app()

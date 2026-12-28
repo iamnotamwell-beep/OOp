@@ -23,8 +23,6 @@ if not exist ".build-venv\Scripts\python.exe" (
 )
 call ".build-venv\Scripts\activate.bat"
 echo Installing dependencies and PyInstaller...
-python -m pip install --upgrade pip
-if errorlevel 1 goto failed
 python -m pip install -r requirements.txt pyinstaller
 if errorlevel 1 goto failed
 
@@ -36,9 +34,6 @@ python -m PyInstaller --noconfirm --clean --onefile --console --name EFUN ^
   --collect-all starlette ^
   --collect-all pydantic ^
   --collect-all multipart ^
-  --collect-all httptools ^
-  --collect-all websockets ^
-  --collect-all watchfiles ^
   --hidden-import uvicorn.logging ^
   --hidden-import uvicorn.loops.auto ^
   --hidden-import uvicorn.protocols.http.auto ^

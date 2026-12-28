@@ -16,3 +16,7 @@ dist/
 *.spec
 
 EFUN.exe
+
+.coverage
+.coverage.*
+*.log

@@ -15,8 +15,12 @@ if not exist ".venv\Scripts\python.exe" (
   if errorlevel 1 goto no_python
 )
 call ".venv\Scripts\activate.bat"
-python -m pip install -r requirements.txt
-if errorlevel 1 goto install_failed
+python -c "import fastapi, uvicorn, multipart" >nul 2>nul
+if errorlevel 1 (
+  echo Installing application dependencies...
+  python -m pip install -r requirements.txt
+  if errorlevel 1 goto install_failed
+)
 python launcher.py
 exit /b 0
 :install_failed
